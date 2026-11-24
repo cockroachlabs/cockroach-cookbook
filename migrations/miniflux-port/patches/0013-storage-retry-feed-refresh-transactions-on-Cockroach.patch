@@ -1,0 +1,253 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cockroach Labs Learning Lab <learning-lab@example.invalid>
+Date: Tue, 3 Nov 2026 13:28:20 -0500
+Subject: [PATCH 13/13] storage: retry feed refresh transactions on CockroachDB
+
+CockroachDB runs transactions at SERIALIZABLE isolation and returns
+SQLSTATE 40001 when one conflicts with a concurrent transaction; the
+client is expected to run it again. PostgreSQL's default, READ
+COMMITTED, doesn't raise these. Under 90 seconds of load (16 threads
+refreshing 40 feeds that gain items every 2 seconds, alongside
+mark-as-read and flush-history requests), 156 of 3,050 refreshes (5.1%)
+failed with 40001 in the per-entry transaction in RefreshFeedEntries.
+Single-statement updates such as mark-as-read never failed, because
+CockroachDB retries those itself.
+
+Add inRetryableTransaction, which rolls back and runs the transaction
+again on 40001 with a short randomized backoff, up to 5 attempts, and use
+it for the per-entry transaction. Wrap the errors on that path with %w
+so the retry can see the pq.Error. Under the same load, all 2,786
+refreshes succeeded: 234 transactions needed one retry, 25 two.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ internal/storage/enclosure.go  |  4 +--
+ internal/storage/entry.go      | 57 +++++++++++++++-------------------
+ internal/storage/retry.go      | 56 +++++++++++++++++++++++++++++++++
+ internal/storage/retry_test.go | 28 +++++++++++++++++
+ 4 files changed, 111 insertions(+), 34 deletions(-)
+ create mode 100644 internal/storage/retry.go
+ create mode 100644 internal/storage/retry_test.go
+
+diff --git a/internal/storage/enclosure.go b/internal/storage/enclosure.go
+index a784ff7..af5067d 100644
+--- a/internal/storage/enclosure.go
++++ b/internal/storage/enclosure.go
+@@ -191,7 +191,7 @@ func (s *Storage) updateEnclosures(tx *sql.Tx, entry *model.Entry) error {
+ 
+ 		_, err := tx.Exec(query, entry.UserID, entry.ID)
+ 		if err != nil {
+-			return fmt.Errorf(`store: unable to delete old enclosures: %v`, err)
++			return fmt.Errorf(`store: unable to delete old enclosures: %w`, err)
+ 		}
+ 		return nil
+ 	}
+@@ -214,7 +214,7 @@ func (s *Storage) updateEnclosures(tx *sql.Tx, entry *model.Entry) error {
+ 
+ 	_, err := tx.Exec(query, entry.UserID, entry.ID, pq.Array(sqlValues))
+ 	if err != nil {
+-		return fmt.Errorf(`store: unable to delete old enclosures: %v`, err)
++		return fmt.Errorf(`store: unable to delete old enclosures: %w`, err)
+ 	}
+ 
+ 	return nil
+diff --git a/internal/storage/entry.go b/internal/storage/entry.go
+index 10db23b..4289868 100644
+--- a/internal/storage/entry.go
++++ b/internal/storage/entry.go
+@@ -148,7 +148,7 @@ func (s *Storage) createEntry(tx *sql.Tx, entry *model.Entry) error {
+ 		return ErrEntryTombstoned
+ 	}
+ 	if err != nil {
+-		return fmt.Errorf(`store: unable to create entry %q (feed #%d): %v`, entry.URL, entry.FeedID, err)
++		return fmt.Errorf(`store: unable to create entry %q (feed #%d): %w`, entry.URL, entry.FeedID, err)
+ 	}
+ 
+ 	for _, enclosure := range entry.Enclosures {
+@@ -203,7 +203,7 @@ func (s *Storage) updateEntry(tx *sql.Tx, entry *model.Entry) error {
+ 		entry.Language,
+ 	).Scan(&entry.ID)
+ 	if err != nil {
+-		return fmt.Errorf(`store: unable to update entry %q: %v`, entry.URL, err)
++		return fmt.Errorf(`store: unable to update entry %q: %w`, entry.URL, err)
+ 	}
+ 
+ 	for _, enclosure := range entry.Enclosures {
+@@ -222,7 +222,7 @@ func (s *Storage) entryExists(tx *sql.Tx, entry *model.Entry) (bool, error) {
+ 	err := tx.QueryRow(`SELECT true FROM entries WHERE feed_id=$1 AND hash=$2 LIMIT 1`, entry.FeedID, entry.Hash).Scan(&result)
+ 
+ 	if err != nil && err != sql.ErrNoRows {
+-		return result, fmt.Errorf(`store: unable to check if entry exists: %v`, err)
++		return result, fmt.Errorf(`store: unable to check if entry exists: %w`, err)
+ 	}
+ 
+ 	return result, nil
+@@ -241,7 +241,7 @@ func (s *Storage) getEntryIDByHash(tx *sql.Tx, feedID int64, entryHash string) (
+ 		return 0, nil
+ 	}
+ 	if err != nil {
+-		return 0, fmt.Errorf(`store: unable to fetch entry ID: %v`, err)
++		return 0, fmt.Errorf(`store: unable to fetch entry ID: %w`, err)
+ 	}
+ 
+ 	return entryID, nil
+@@ -322,42 +322,35 @@ func (s *Storage) RefreshFeedEntries(userID, feedID int64, entries model.Entries
+ 		entry.UserID = userID
+ 		entry.FeedID = feedID
+ 
+-		tx, err := s.db.Begin()
+-		if err != nil {
+-			return nil, fmt.Errorf(`store: unable to start transaction: %v`, err)
+-		}
+-
+-		entryExists, err := s.entryExists(tx, entry)
+-		if err != nil {
+-			if rollbackErr := tx.Rollback(); rollbackErr != nil {
+-				return nil, fmt.Errorf(`store: unable to rollback transaction: %v (rolled back due to: %v)`, rollbackErr, err)
++		// CockroachDB can ask for this transaction to be retried when a concurrent
++		// refresh or status change touches the same entry, so run it in a retry loop.
++		created := false
++		err := s.inRetryableTransaction(func(tx *sql.Tx) error {
++			created = false
++			entryExists, err := s.entryExists(tx, entry)
++			if err != nil {
++				return err
+ 			}
+-			return nil, err
+-		}
+ 
+-		if entryExists {
+-			if updateExistingEntries {
+-				err = s.updateEntry(tx, entry)
++			if entryExists {
++				if updateExistingEntries {
++					return s.updateEntry(tx, entry)
++				}
++				return nil
+ 			}
+-		} else {
++
+ 			err = s.createEntry(tx, entry)
+-			switch {
+-			case errors.Is(err, ErrEntryTombstoned):
+-				err = nil
+-			case err == nil:
+-				newEntries = append(newEntries, entry)
++			if errors.Is(err, ErrEntryTombstoned) {
++				return nil
+ 			}
+-		}
+-
++			created = err == nil
++			return err
++		})
+ 		if err != nil {
+-			if rollbackErr := tx.Rollback(); rollbackErr != nil {
+-				return nil, fmt.Errorf(`store: unable to rollback transaction: %v (rolled back due to: %v)`, rollbackErr, err)
+-			}
+ 			return nil, err
+ 		}
+-
+-		if err := tx.Commit(); err != nil {
+-			return nil, fmt.Errorf(`store: unable to commit transaction: %v`, err)
++		if created {
++			newEntries = append(newEntries, entry)
+ 		}
+ 	}
+ 
+diff --git a/internal/storage/retry.go b/internal/storage/retry.go
+new file mode 100644
+index 0000000..f1b6c99
+--- /dev/null
++++ b/internal/storage/retry.go
+@@ -0,0 +1,56 @@
++// SPDX-FileCopyrightText: Copyright The Miniflux Authors. All rights reserved.
++// SPDX-License-Identifier: Apache-2.0
++
++package storage // import "miniflux.app/v2/internal/storage"
++
++import (
++	"database/sql"
++	"errors"
++	"fmt"
++	"log/slog"
++	"math/rand/v2"
++	"time"
++
++	"github.com/lib/pq"
++)
++
++// CockroachDB runs transactions at SERIALIZABLE isolation and asks the client to
++// retry one that conflicts with a concurrent transaction (SQLSTATE 40001).
++const maxTransactionAttempts = 5
++
++// isRetryable reports whether err asks the client to retry the transaction.
++func isRetryable(err error) bool {
++	var pqErr *pq.Error
++	return errors.As(err, &pqErr) && pqErr.Code == "40001"
++}
++
++// inRetryableTransaction runs fn in a new transaction and commits it. When
++// CockroachDB returns a retry error, it rolls back and runs both again after a
++// short randomized backoff, up to maxTransactionAttempts times. fn must be safe
++// to run more than once.
++func (s *Storage) inRetryableTransaction(fn func(tx *sql.Tx) error) error {
++	for attempt := 1; ; attempt++ {
++		tx, err := s.db.Begin()
++		if err != nil {
++			return fmt.Errorf(`store: unable to start transaction: %w`, err)
++		}
++
++		if err = fn(tx); err != nil {
++			if rollbackErr := tx.Rollback(); rollbackErr != nil {
++				return fmt.Errorf(`store: unable to rollback transaction: %v (rolled back due to: %w)`, rollbackErr, err)
++			}
++		} else if err = tx.Commit(); err != nil {
++			err = fmt.Errorf(`store: unable to commit transaction: %w`, err)
++		}
++
++		if err == nil || !isRetryable(err) || attempt == maxTransactionAttempts {
++			return err
++		}
++		backoff := time.Duration(attempt*attempt) * 10 * time.Millisecond
++		slog.Debug("Retrying transaction",
++			slog.Int("attempt", attempt),
++			slog.Any("error", err),
++		)
++		time.Sleep(backoff + rand.N(backoff))
++	}
++}
+diff --git a/internal/storage/retry_test.go b/internal/storage/retry_test.go
+new file mode 100644
+index 0000000..e13ea56
+--- /dev/null
++++ b/internal/storage/retry_test.go
+@@ -0,0 +1,28 @@
++// SPDX-FileCopyrightText: Copyright The Miniflux Authors. All rights reserved.
++// SPDX-License-Identifier: Apache-2.0
++
++package storage // import "miniflux.app/v2/internal/storage"
++
++import (
++	"errors"
++	"fmt"
++	"testing"
++
++	"github.com/lib/pq"
++)
++
++func TestIsRetryable(t *testing.T) {
++	retry := &pq.Error{Code: "40001", Message: "restart transaction"}
++	if !isRetryable(retry) {
++		t.Error(`a 40001 error should be retryable`)
++	}
++	if !isRetryable(fmt.Errorf(`store: unable to update entry: %w`, retry)) {
++		t.Error(`a wrapped 40001 error should be retryable`)
++	}
++	if isRetryable(&pq.Error{Code: "23505"}) {
++		t.Error(`a unique violation should not be retryable`)
++	}
++	if isRetryable(errors.New("restart transaction (40001)")) {
++		t.Error(`only a *pq.Error with code 40001 should be retryable`)
++	}
++}

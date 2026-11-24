@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cockroach Labs Learning Lab <learning-lab@example.invalid>
+Date: Tue, 3 Nov 2026 12:45:24 -0500
+Subject: [PATCH 06/13] enclosures: create the URL hash index once, without
+ encode()
+
+Two problems with the enclosure index on (user_id, entry_id, hash of url):
+- CockroachDB's sha256() returns the hex text of the digest, not bytea, so
+  encode(sha256(url::bytea), 'hex') has no matching signature. sha256(url::bytea)
+  alone gives the same hex text.
+- v69, v131 and v134 each drop this expression index and create another on the
+  same expression in one transaction, which CockroachDB v26.1 rejects with
+  "column crdb_internal_idx_expr does not exist" (the same statements work
+  outside a transaction).
+v29 now creates the final unique index directly; v69 keeps only its duplicate
+cleanup; v131 and v134 do nothing. On CockroachDB the index stores 64 hex
+characters per URL rather than the 32-byte digest v134 aimed for.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ internal/database/migrations.go | 42 ++++++++++-----------------------
+ 1 file changed, 12 insertions(+), 30 deletions(-)
+
+diff --git a/internal/database/migrations.go b/internal/database/migrations.go
+index f5e4715..f4d7a24 100644
+--- a/internal/database/migrations.go
++++ b/internal/database/migrations.go
+@@ -360,7 +360,11 @@ var migrations = [...]func(tx *sql.Tx) error{
+ 		// sha256 because PostgreSQL 18 disables MD5 in FIPS mode, which made
+ 		// fresh installs fail while replaying this migration. Existing
+ 		// installs that already ran it are migrated later on.
+-		sql := `CREATE INDEX enclosures_user_entry_url_idx ON enclosures(user_id, entry_id, encode(sha256(url::bytea), 'hex'))`
++		// CockroachDB: create the final unique index directly. v69, v131 and v134 drop and
++		// recreate this index, and CockroachDB v26.1 can't drop an expression index and create
++		// another on the same expression in one transaction. sha256() also returns hex text
++		// there, so the encode(..., 'hex') wrapper these migrations used is unnecessary.
++		sql := `CREATE UNIQUE INDEX enclosures_user_entry_url_unique_idx ON enclosures(user_id, entry_id, sha256(url::bytea))`
+ 		_, err = tx.Exec(sql)
+ 		return err
+ 	},
+@@ -722,23 +726,7 @@ var migrations = [...]func(tx *sql.Tx) error{
+ 			return err
+ 		}
+ 
+-		// Remove previous index
+-		_, err = tx.Exec(`DROP INDEX enclosures_user_entry_url_idx`)
+-		if err != nil {
+-			return err
+-		}
+-
+-		// Create unique index
+-		//
+-		// This originally used md5(url), but it was changed to sha256 because
+-		// PostgreSQL 18 disables MD5 in FIPS mode, which made fresh installs
+-		// fail while replaying this migration. Existing installs that already
+-		// ran it are migrated later on.
+-		_, err = tx.Exec(`CREATE UNIQUE INDEX enclosures_user_entry_url_unique_idx ON enclosures(user_id, entry_id, encode(sha256(url::bytea), 'hex'))`)
+-		if err != nil {
+-			return err
+-		}
+-
++		// CockroachDB: v29 already created the unique index this migration built.
+ 		return nil
+ 	},
+ 	func(tx *sql.Tx) (err error) {
+@@ -1550,12 +1538,8 @@ var migrations = [...]func(tx *sql.Tx) error{
+ 		// PostgreSQL 18 disables MD5 when running in FIPS mode, which makes
+ 		// the unique index on enclosures relying on md5(url) unusable.
+ 		// Replace it with a SHA-256 based expression index.
+-		_, err = tx.Exec(`
+-			DROP INDEX IF EXISTS enclosures_user_entry_url_unique_idx;
+-			CREATE UNIQUE INDEX enclosures_user_entry_url_unique_idx
+-				ON enclosures (user_id, entry_id, encode(sha256(url::bytea), 'hex'));
+-		`)
+-		return err
++		// CockroachDB: v29 already created this index (see the note there).
++		return nil
+ 	},
+ 	func(tx *sql.Tx) (err error) {
+ 		_, err = tx.Exec(`
+@@ -1579,12 +1563,10 @@ var migrations = [...]func(tx *sql.Tx) error{
+ 		// Index the raw SHA-256 digest (32 bytes) instead of its hex text
+ 		// encoding (64 bytes) to roughly halve this index on disk. The
+ 		// ON CONFLICT clause in createEnclosure uses the same expression.
+-		_, err = tx.Exec(`
+-			DROP INDEX IF EXISTS enclosures_user_entry_url_unique_idx;
+-			CREATE UNIQUE INDEX enclosures_user_entry_url_unique_idx
+-				ON enclosures (user_id, entry_id, sha256(url::bytea));
+-		`)
+-		return err
++		// CockroachDB: v29 already created this index (see the note there). sha256()
++		// returns hex text there, so the index stores 64 characters per URL, not 32 bytes;
++		// the expression still matches createEnclosure.
++		return nil
+ 	},
+ 	func(tx *sql.Tx) (err error) {
+ 		sql := `

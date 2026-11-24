@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cockroach Labs Learning Lab <learning-lab@example.invalid>
+Date: Tue, 3 Nov 2026 12:40:56 -0500
+Subject: [PATCH 03/13] migrations: don't backfill a column in the transaction
+ that adds it
+
+CockroachDB doesn't let a transaction write a column it has just added, so
+"ALTER TABLE ... ADD COLUMN" followed by "UPDATE ... SET" that column failed
+with "column does not exist" (v20 document_vectors, v26 changed_at, v42
+created_at). On CockroachDB the migrations only replay on a new, empty
+database, where a backfill has no rows to update, so the UPDATEs are removed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ internal/database/migrations.go | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/internal/database/migrations.go b/internal/database/migrations.go
+index 408f35f..4c9415a 100644
+--- a/internal/database/migrations.go
++++ b/internal/database/migrations.go
+@@ -277,7 +277,8 @@ var migrations = [...]func(tx *sql.Tx) error{
+ 	func(tx *sql.Tx) (err error) {
+ 		sql := `
+ 			ALTER TABLE entries ADD COLUMN document_vectors tsvector;
+-			UPDATE entries SET document_vectors = to_tsvector(substring(title || ' ' || coalesce(content, '') for 1000000));
++			-- CockroachDB: no backfill here. A transaction can't write a column it has just added,
++			-- and migrations only replay on a new, empty database, where there's nothing to backfill.
+ 			CREATE INDEX document_vectors_idx ON entries USING gin(document_vectors);
+ 		`
+ 		_, err = tx.Exec(sql)
+@@ -321,7 +322,8 @@ var migrations = [...]func(tx *sql.Tx) error{
+ 	func(tx *sql.Tx) (err error) {
+ 		sql := `
+ 			ALTER TABLE entries ADD COLUMN changed_at timestamp with time zone;
+-			UPDATE entries SET changed_at = published_at;
++			-- CockroachDB: no backfill here. A transaction can't write a column it has just added,
++			-- and migrations only replay on a new, empty database, where there's nothing to backfill.
+ 			ALTER TABLE entries ALTER COLUMN changed_at SET not null;
+ 		`
+ 		_, err = tx.Exec(sql)
+@@ -430,7 +432,8 @@ var migrations = [...]func(tx *sql.Tx) error{
+ 	func(tx *sql.Tx) (err error) {
+ 		sql := `
+ 			ALTER TABLE entries ADD COLUMN created_at timestamp with time zone not null default now();
+-			UPDATE entries SET created_at = published_at;
++			-- CockroachDB: no backfill here. A transaction can't write a column it has just added,
++			-- and migrations only replay on a new, empty database, where there's nothing to backfill.
+ 		`
+ 		_, err = tx.Exec(sql)
+ 		return err

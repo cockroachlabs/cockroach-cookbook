@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cockroach Labs Learning Lab <learning-lab@example.invalid>
+Date: Tue, 3 Nov 2026 12:49:34 -0500
+Subject: [PATCH 09/13] migrations: don't copy removed entries into a table
+ created in the same transaction
+
+v127 creates entry_tombstones, with a foreign key to feeds, and then copies
+removed entries into it. CockroachDB doesn't allow that write in the
+transaction that created the table ("table entry_tombstones is being added").
+On CockroachDB the migrations only replay on a new, empty database, where
+there are no removed entries to copy, so the copy is removed; the table, its
+index and the DELETE of removed entries stay.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ internal/database/migrations.go | 14 ++++----------
+ 1 file changed, 4 insertions(+), 10 deletions(-)
+
+diff --git a/internal/database/migrations.go b/internal/database/migrations.go
+index 7fcbea8..0e6d0d8 100644
+--- a/internal/database/migrations.go
++++ b/internal/database/migrations.go
+@@ -1467,16 +1467,10 @@ var migrations = [...]func(tx *sql.Tx) error{
+ 			CREATE INDEX entry_tombstones_deleted_at_idx
+ 				ON entry_tombstones (deleted_at);
+ 
+-			-- Some databases contain orphaned entries whose feed is gone,
+-			-- e.g. restored from a dump without foreign key enforcement.
+-			-- Skip them: their tombstones would be useless anyway, and the
+-			-- rows are deleted just below.
+-			INSERT INTO entry_tombstones (feed_id, hash, deleted_at)
+-				SELECT feed_id, hash, changed_at
+-				FROM entries
+-				WHERE status = 'removed' AND hash <> ''
+-					AND feed_id IN (SELECT id FROM feeds)
+-				ON CONFLICT (feed_id, hash) DO NOTHING;
++			-- CockroachDB: no copy of removed entries into entry_tombstones here. A
++			-- transaction can't write to a table it has just created with a foreign key
++			-- ("table is being added"), and migrations only replay on a new, empty
++			-- database, where there are no removed entries to copy.
+ 
+ 			DELETE FROM entries WHERE status = 'removed';
+ 

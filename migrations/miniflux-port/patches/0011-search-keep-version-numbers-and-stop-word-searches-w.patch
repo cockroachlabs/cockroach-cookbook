@@ -1,0 +1,140 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cockroach Labs Learning Lab <learning-lab@example.invalid>
+Date: Tue, 3 Nov 2026 13:00:06 -0500
+Subject: [PATCH 11/13] search: keep version numbers and stop-word searches
+ working on CockroachDB
+
+CockroachDB's text search parser splits "2.0.8" into 2, 0 and 8, so
+plainto_tsquery('2.0.8') matched any entry containing those numbers
+(TestGetAllEntriesEndpointWithFilter found 19 entries instead of 1).
+Build a to_tsquery string instead: every word must match, and the
+pieces of one word must appear in order ('2' <-> '0' <-> '8').
+
+CockroachDB also raises an error for a query with no lexemes, such as a
+search for "the", where PostgreSQL matches nothing. Guard the condition
+and the rank with a CASE so those searches return no entries.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ internal/storage/entry_pagination_builder.go |  4 +-
+ internal/storage/entry_query_builder.go      |  6 +--
+ internal/storage/search.go                   | 43 ++++++++++++++++++++
+ internal/storage/search_test.go              | 23 +++++++++++
+ 4 files changed, 71 insertions(+), 5 deletions(-)
+ create mode 100644 internal/storage/search.go
+ create mode 100644 internal/storage/search_test.go
+
+diff --git a/internal/storage/entry_pagination_builder.go b/internal/storage/entry_pagination_builder.go
+index 18fa44a..140febd 100644
+--- a/internal/storage/entry_pagination_builder.go
++++ b/internal/storage/entry_pagination_builder.go
+@@ -27,8 +27,8 @@ type entryPaginationBuilder struct {
+ // WithSearchQuery adds full-text search query to the condition.
+ func (e *entryPaginationBuilder) WithSearchQuery(query string) *entryPaginationBuilder {
+ 	if query != "" {
+-		e.conditions = append(e.conditions, fmt.Sprintf("e.document_vectors @@ plainto_tsquery($%d)", len(e.args)+1))
+-		e.args = append(e.args, query)
++		e.conditions = append(e.conditions, searchCondition(len(e.args)+1))
++		e.args = append(e.args, searchTSQuery(query))
+ 	}
+ 
+ 	return e
+diff --git a/internal/storage/entry_query_builder.go b/internal/storage/entry_query_builder.go
+index 05d7453..2c62a54 100644
+--- a/internal/storage/entry_query_builder.go
++++ b/internal/storage/entry_query_builder.go
+@@ -46,13 +46,13 @@ func (e *EntryQueryBuilder) WithoutContent() *EntryQueryBuilder {
+ func (e *EntryQueryBuilder) WithSearchQuery(query string) *EntryQueryBuilder {
+ 	if query != "" {
+ 		nArgs := len(e.args) + 1
+-		e.conditions = append(e.conditions, fmt.Sprintf("e.document_vectors @@ plainto_tsquery($%d)", nArgs))
+-		e.args = append(e.args, query)
++		e.conditions = append(e.conditions, searchCondition(nArgs))
++		e.args = append(e.args, searchTSQuery(query))
+ 
+ 		// 0.0000001 = 0.1 / (seconds_in_a_day)
+ 
+ 		e.sortExpressions = append(e.sortExpressions,
+-			fmt.Sprintf("ts_rank(document_vectors, plainto_tsquery($%d)) - extract (epoch from now() - published_at)::float * 0.0000001 DESC", nArgs),
++			searchRank(nArgs)+" - extract (epoch from now() - published_at)::float * 0.0000001 DESC",
+ 		)
+ 	}
+ 	return e
+diff --git a/internal/storage/search.go b/internal/storage/search.go
+new file mode 100644
+index 0000000..f2c3cfd
+--- /dev/null
++++ b/internal/storage/search.go
+@@ -0,0 +1,43 @@
++// SPDX-FileCopyrightText: Copyright The Miniflux Authors. All rights reserved.
++// SPDX-License-Identifier: Apache-2.0
++
++package storage // import "miniflux.app/v2/internal/storage"
++
++import (
++	"fmt"
++	"strings"
++	"unicode"
++)
++
++// searchTSQuery turns a search into to_tsquery syntax for CockroachDB, which
++// has no websearch_to_tsquery and splits "2.0.8" into 2, 0 and 8. Every word
++// must match, and the pieces of one word must appear in order:
++// `miniflux 2.0.8` becomes `('miniflux') & ('2' <-> '0' <-> '8')`.
++func searchTSQuery(query string) string {
++	var words []string
++	for _, field := range strings.Fields(query) {
++		pieces := strings.FieldsFunc(field, func(r rune) bool {
++			return !unicode.IsLetter(r) && !unicode.IsDigit(r)
++		})
++		if len(pieces) == 0 {
++			continue
++		}
++		for i, piece := range pieces {
++			pieces[i] = "'" + piece + "'"
++		}
++		words = append(words, "("+strings.Join(pieces, " <-> ")+")")
++	}
++	return strings.Join(words, " & ")
++}
++
++// searchCondition matches document_vectors against the tsquery in argument n.
++// CockroachDB raises an error for a query with no lexemes (only stop words or
++// punctuation) where PostgreSQL matches nothing, so the CASE matches nothing too.
++func searchCondition(n int) string {
++	return fmt.Sprintf("CASE WHEN to_tsvector($%[1]d::text) = ''::tsvector THEN false ELSE e.document_vectors @@ to_tsquery($%[1]d::text) END", n)
++}
++
++// searchRank is ts_rank for the tsquery in argument n, guarded like searchCondition.
++func searchRank(n int) string {
++	return fmt.Sprintf("CASE WHEN to_tsvector($%[1]d::text) = ''::tsvector THEN 0 ELSE ts_rank(document_vectors, to_tsquery($%[1]d::text)) END", n)
++}
+diff --git a/internal/storage/search_test.go b/internal/storage/search_test.go
+new file mode 100644
+index 0000000..de80e1e
+--- /dev/null
++++ b/internal/storage/search_test.go
+@@ -0,0 +1,23 @@
++// SPDX-FileCopyrightText: Copyright The Miniflux Authors. All rights reserved.
++// SPDX-License-Identifier: Apache-2.0
++
++package storage // import "miniflux.app/v2/internal/storage"
++
++import "testing"
++
++func TestSearchTSQuery(t *testing.T) {
++	cases := map[string]string{
++		"":                 "",
++		"  ---  ":          "",
++		"miniflux":         "('miniflux')",
++		"Miniflux 2.0.8":   "('Miniflux') & ('2' <-> '0' <-> '8')",
++		`"feed reader"`:    "('feed') & ('reader')",
++		"it's -fast- café": "('it' <-> 's') & ('fast') & ('café')",
++		"a'); DROP --":     "('a') & ('DROP')",
++	}
++	for input, expected := range cases {
++		if got := searchTSQuery(input); got != expected {
++			t.Errorf(`searchTSQuery(%q) = %q, expected %q`, input, got, expected)
++		}
++	}
++}

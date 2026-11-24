@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cockroach Labs Learning Lab <learning-lab@example.invalid>
+Date: Tue, 3 Nov 2026 12:38:45 -0500
+Subject: [PATCH 01/13] database: keep migration schema changes inside their
+ transaction on CockroachDB
+
+CockroachDB commits an open transaction before a schema change by default
+(autocommit_before_ddl), so a migration ran partly outside its transaction
+and lib/pq failed with "unexpected transaction status idle". CockroachDB
+v26.1 also creates tables schema-locked by default, which blocks the
+runner's TRUNCATE schema_version. Set both per transaction with SET LOCAL.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ internal/database/database.go | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/internal/database/database.go b/internal/database/database.go
+index 1b3c83d..85ecf05 100644
+--- a/internal/database/database.go
++++ b/internal/database/database.go
+@@ -27,6 +27,18 @@ func Migrate(db *sql.DB) error {
+ 			return fmt.Errorf("[Migration v%d] %v", newVersion, err)
+ 		}
+ 
++		// CockroachDB: keep each migration's schema changes inside its transaction
++		// (by default CockroachDB commits the open transaction before a schema change),
++		// and create tables unlocked so later migrations can alter them.
++		if _, err := tx.Exec(`SET LOCAL autocommit_before_ddl = false`); err != nil {
++			tx.Rollback()
++			return fmt.Errorf("[Migration v%d] %v", newVersion, err)
++		}
++		if _, err := tx.Exec(`SET LOCAL create_table_with_schema_locked = false`); err != nil {
++			tx.Rollback()
++			return fmt.Errorf("[Migration v%d] %v", newVersion, err)
++		}
++
+ 		if err := migrations[version](tx); err != nil {
+ 			tx.Rollback()
+ 			return fmt.Errorf("[Migration v%d] %v", newVersion, err)

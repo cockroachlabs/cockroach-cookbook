@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cockroach Labs Learning Lab <learning-lab@example.invalid>
+Date: Tue, 3 Nov 2026 12:42:08 -0500
+Subject: [PATCH 05/13] migrations: create partial indexes after the
+ transaction that adds their column
+
+CockroachDB can't build a partial index on a column added in the same
+transaction ("cannot create partial index on column ... which is not
+public"). The share_code index from v28 is now created in v29, and the
+external_id index from v106 in v107, each right after the column exists.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ internal/database/migrations.go | 16 ++++++++++++++--
+ 1 file changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/internal/database/migrations.go b/internal/database/migrations.go
+index 250ee13..f5e4715 100644
+--- a/internal/database/migrations.go
++++ b/internal/database/migrations.go
+@@ -344,12 +344,18 @@ var migrations = [...]func(tx *sql.Tx) error{
+ 	func(tx *sql.Tx) (err error) {
+ 		sql := `
+ 			ALTER TABLE entries ADD COLUMN share_code text not null default '';
+-			CREATE UNIQUE INDEX entries_share_code_idx ON entries USING btree(share_code) WHERE share_code <> '';
++			-- CockroachDB: the partial index on share_code is created in migration v29. A
++			-- partial index can't use a column added in the same transaction.
+ 		`
+ 		_, err = tx.Exec(sql)
+ 		return err
+ 	},
+ 	func(tx *sql.Tx) (err error) {
++		// CockroachDB: created here instead of in migration v28 (see the note there).
++		if _, err = tx.Exec(`CREATE UNIQUE INDEX entries_share_code_idx ON entries USING btree(share_code) WHERE share_code <> ''`); err != nil {
++			return err
++		}
++
+ 		// This migration originally used md5(url), but it was changed to
+ 		// sha256 because PostgreSQL 18 disables MD5 in FIPS mode, which made
+ 		// fresh installs fail while replaying this migration. Existing
+@@ -1063,13 +1069,19 @@ var migrations = [...]func(tx *sql.Tx) error{
+ 	func(tx *sql.Tx) (err error) {
+ 		sql := `
+ 			ALTER TABLE icons ADD COLUMN external_id text default '';
+-			CREATE UNIQUE INDEX icons_external_id_idx ON icons USING btree(external_id) WHERE external_id <> '';
++			-- CockroachDB: the partial index on external_id is created in migration v107. A
++			-- partial index can't use a column added in the same transaction.
+ 		`
+ 		_, err = tx.Exec(sql)
+ 
+ 		return err
+ 	},
+ 	func(tx *sql.Tx) (err error) {
++		// CockroachDB: created here instead of in migration v106 (see the note there).
++		if _, err = tx.Exec(`CREATE UNIQUE INDEX icons_external_id_idx ON icons USING btree(external_id) WHERE external_id <> ''`); err != nil {
++			return err
++		}
++
+ 		_, err = tx.Exec(`
+ 				DECLARE id_cursor CURSOR FOR
+ 				SELECT

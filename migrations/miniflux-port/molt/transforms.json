@@ -1,0 +1,9 @@
+{
+  "transforms": [
+    {
+      "id": 1,
+      "resource_specifier": {"schema": "public", "table": "entries"},
+      "column_exclusion_opts": {"column": "document_vectors"}
+    }
+  ]
+}

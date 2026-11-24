@@ -1,0 +1,6 @@
+.crdb/
+python/.venv/
+__pycache__/
+.pytest_cache/
+typescript/node_modules/
+java/target/

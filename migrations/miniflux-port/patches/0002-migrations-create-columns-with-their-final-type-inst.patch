@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cockroach Labs Learning Lab <learning-lab@example.invalid>
+Date: Tue, 3 Nov 2026 12:40:18 -0500
+Subject: [PATCH 02/13] migrations: create columns with their final type
+ instead of converting them
+
+CockroachDB can't change a column's type inside a transaction when the change
+rewrites the stored data ("ALTER COLUMN TYPE requiring a rewrite of on-disk
+data is not supported inside a transaction"). Two migrations did that:
+v18 (user_sessions.ip, text to inet) and v65 (users.double_tap boolean to
+gesture_nav text). On CockroachDB the migrations only ever replay on a new,
+empty database, so v1 and v63 now create those columns with their final name
+and type, and v18 and v65 do nothing.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ internal/database/migrations.go | 26 +++++++++++---------------
+ 1 file changed, 11 insertions(+), 15 deletions(-)
+
+diff --git a/internal/database/migrations.go b/internal/database/migrations.go
+index dcc32d2..408f35f 100644
+--- a/internal/database/migrations.go
++++ b/internal/database/migrations.go
+@@ -38,7 +38,7 @@ var migrations = [...]func(tx *sql.Tx) error{
+ 				token text not null unique,
+ 				created_at timestamp with time zone default now(),
+ 				user_agent text,
+-				ip text,
++				ip inet, -- CockroachDB: created with the type migration v18 used to convert it to
+ 				primary key (id),
+ 				unique (user_id, token),
+ 				foreign key (user_id) references users(id) on delete cascade
+@@ -260,11 +260,10 @@ var migrations = [...]func(tx *sql.Tx) error{
+ 		return err
+ 	},
+ 	func(tx *sql.Tx) (err error) {
+-		sql := `
+-			ALTER TABLE user_sessions ALTER COLUMN ip SET DATA TYPE inet using ip::inet;
+-		`
+-		_, err = tx.Exec(sql)
+-		return err
++		// CockroachDB: this changed user_sessions.ip from text to inet. CockroachDB can't
++		// rewrite a column's type inside a transaction, so migration v1 now creates the
++		// column as inet. Migrations only replay on a new, empty database.
++		return nil
+ 	},
+ 	func(tx *sql.Tx) (err error) {
+ 		sql := `
+@@ -665,7 +664,8 @@ var migrations = [...]func(tx *sql.Tx) error{
+ 		return
+ 	},
+ 	func(tx *sql.Tx) (err error) {
+-		sql := `ALTER TABLE users ADD COLUMN double_tap boolean default 't'`
++		// CockroachDB: created with the name and type migration v65 used to convert it to.
++		sql := `ALTER TABLE users ADD COLUMN gesture_nav text default 'tap'`
+ 		_, err = tx.Exec(sql)
+ 		return err
+ 	},
+@@ -676,14 +676,10 @@ var migrations = [...]func(tx *sql.Tx) error{
+ 		return
+ 	},
+ 	func(tx *sql.Tx) (err error) {
+-		sql := `
+-			ALTER TABLE users RENAME double_tap TO gesture_nav;
+-			ALTER TABLE users
+-				ALTER COLUMN gesture_nav SET DATA TYPE text using case when gesture_nav = true then 'tap' when gesture_nav = false then 'none' end,
+-				ALTER COLUMN gesture_nav SET default 'tap';
+-		`
+-		_, err = tx.Exec(sql)
+-		return err
++		// CockroachDB: this renamed users.double_tap to gesture_nav and changed it from
++		// boolean to text, which CockroachDB can't do inside a transaction. Migration v63
++		// now creates gesture_nav as text. Migrations only replay on a new, empty database.
++		return nil
+ 	},
+ 	func(tx *sql.Tx) (err error) {
+ 		sql := `

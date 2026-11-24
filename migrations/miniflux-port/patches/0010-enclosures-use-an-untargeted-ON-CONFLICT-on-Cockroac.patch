@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cockroach Labs Learning Lab <learning-lab@example.invalid>
+Date: Tue, 3 Nov 2026 12:54:39 -0500
+Subject: [PATCH 10/13] enclosures: use an untargeted ON CONFLICT on
+ CockroachDB
+
+CockroachDB rejects an expression as an ON CONFLICT target, so
+ON CONFLICT (user_id, entry_id, sha256(url::bytea)) is a syntax error.
+The only unique constraints on enclosures are the primary key and the
+unique expression index, so ON CONFLICT DO NOTHING skips the same rows.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ internal/storage/enclosure.go | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/internal/storage/enclosure.go b/internal/storage/enclosure.go
+index aeb8e80..a784ff7 100644
+--- a/internal/storage/enclosure.go
++++ b/internal/storage/enclosure.go
+@@ -152,12 +152,15 @@ func (s *Storage) createEnclosure(tx *sql.Tx, enclosure *model.Enclosure) error
+ 		return nil
+ 	}
+ 
++	// CockroachDB doesn't accept an expression as an ON CONFLICT target. The only
++	// unique constraints on enclosures are the primary key and
++	// enclosures_user_entry_url_unique_idx, so an untargeted ON CONFLICT is the same.
+ 	query := `
+ 		INSERT INTO enclosures
+ 			(url, size, mime_type, entry_id, user_id, media_progression)
+ 		VALUES
+ 			($1, $2, $3, $4, $5, $6)
+-		ON CONFLICT (user_id, entry_id, sha256(url::bytea)) DO NOTHING
++		ON CONFLICT DO NOTHING
+ 		RETURNING
+ 			id
+ 	`

@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cockroach Labs Learning Lab <learning-lab@example.invalid>
+Date: Tue, 3 Nov 2026 13:10:10 -0500
+Subject: [PATCH 12/13] database: back SERIAL columns with sequences on
+ CockroachDB
+
+CockroachDB's default for SERIAL is unique_rowid(), which makes IDs such
+as 1224403685310201857. The web UI reads entry IDs with parseInt, and a
+JavaScript number can't hold an integer above 2^53 exactly, so marking an
+entry read would send a rounded ID. Third-party API clients written in
+JavaScript would hit the same problem.
+
+Set serial_normalization so SERIAL creates a sequence, as on PostgreSQL.
+A sequence without a cache adds a durable write for every row (about 2x
+per insert on a single node; with it everywhere the feed tests timed out),
+so serial_normalization is sql_sequence_cached: each session caches a
+block of values (sql.defaults.serial_sequences_cache_size, 256 by default),
+which costs about the same as unique_rowid(). With that cache, IDs from
+different connections aren't in insert order and a restart can leave gaps.
+
+Entry IDs are the exception: Fever's since_id and the API's
+after_entry_id treat them as an insert-ordered cursor, and with cached
+blocks a client could skip entries. entries_id_seq has no cache
+(PER SESSION CACHE 1), like a PostgreSQL sequence's default CACHE 1. The integration suite takes about
+50s with this, 33s with every sequence cached, and 37s with unique_rowid().
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ internal/database/database.go   | 7 +++++++
+ internal/database/migrations.go | 4 ++++
+ 2 files changed, 11 insertions(+)
+
+diff --git a/internal/database/database.go b/internal/database/database.go
+index 85ecf05..3dcfe9c 100644
+--- a/internal/database/database.go
++++ b/internal/database/database.go
+@@ -38,6 +38,13 @@ func Migrate(db *sql.DB) error {
+ 			tx.Rollback()
+ 			return fmt.Errorf("[Migration v%d] %v", newVersion, err)
+ 		}
++		// CockroachDB: back SERIAL columns with a sequence, as PostgreSQL does. The
++		// default, unique_rowid(), makes 19-digit IDs that JavaScript numbers round.
++		// Each session caches a block of values, so nextval doesn't add a write per row.
++		if _, err := tx.Exec(`SET LOCAL serial_normalization = 'sql_sequence_cached'`); err != nil {
++			tx.Rollback()
++			return fmt.Errorf("[Migration v%d] %v", newVersion, err)
++		}
+ 
+ 		if err := migrations[version](tx); err != nil {
+ 			tx.Rollback()
+diff --git a/internal/database/migrations.go b/internal/database/migrations.go
+index 0e6d0d8..eb12f21 100644
+--- a/internal/database/migrations.go
++++ b/internal/database/migrations.go
+@@ -92,6 +92,10 @@ var migrations = [...]func(tx *sql.Tx) error{
+ 
+ 			CREATE INDEX entries_feed_idx on entries using btree(feed_id);
+ 
++			-- CockroachDB: hand out entry IDs in insert order. Fever's since_id and the
++			-- API's after_entry_id use them as a cursor, so this sequence has no cache.
++			ALTER SEQUENCE entries_id_seq PER SESSION CACHE 1;
++
+ 			CREATE TABLE enclosures (
+ 				id BIGSERIAL,
+ 				user_id int not null,

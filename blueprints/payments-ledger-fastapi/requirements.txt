@@ -1,0 +1,10 @@
+# Runtime
+fastapi==0.162.0
+uvicorn==0.54.0
+SQLAlchemy==2.0.55
+sqlalchemy-cockroachdb==2.0.4
+psycopg[binary]==3.3.6
+alembic==1.20.1
+# Tests
+pytest==9.2.0
+httpx2==2.16.0

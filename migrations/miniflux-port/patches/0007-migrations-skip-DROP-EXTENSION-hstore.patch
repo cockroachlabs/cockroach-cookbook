@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cockroach Labs Learning Lab <learning-lab@example.invalid>
+Date: Tue, 3 Nov 2026 12:46:22 -0500
+Subject: [PATCH 07/13] migrations: skip DROP EXTENSION hstore
+
+CockroachDB has no extensions and doesn't parse DROP EXTENSION. v119 only
+removed the hstore extension, which Miniflux stopped using in 2.0.27 and a
+CockroachDB database never had.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ internal/database/migrations.go | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/internal/database/migrations.go b/internal/database/migrations.go
+index f4d7a24..103fadf 100644
+--- a/internal/database/migrations.go
++++ b/internal/database/migrations.go
+@@ -1367,9 +1367,9 @@ var migrations = [...]func(tx *sql.Tx) error{
+ 		return err
+ 	},
+ 	func(tx *sql.Tx) (err error) {
+-		sql := `DROP EXTENSION IF EXISTS hstore;`
+-		_, err = tx.Exec(sql)
+-		return err
++		// CockroachDB: there's no hstore extension to drop (CockroachDB doesn't have
++		// extensions or DROP EXTENSION), and Miniflux stopped using hstore in 2.0.27.
++		return nil
+ 	},
+ 	func(tx *sql.Tx) (err error) {
+ 		sql := `

@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cockroach Labs Learning Lab <learning-lab@example.invalid>
+Date: Tue, 3 Nov 2026 12:41:33 -0500
+Subject: [PATCH 04/13] search: use full-text functions CockroachDB supports
+
+CockroachDB v26.1 doesn't implement setweight(), the tsvector || operator or
+websearch_to_tsquery(). Entries now index title and content as one tsvector,
+to_tsvector(title || ' ' || content), and searches use plainto_tsquery().
+Search still matches the same words and ts_rank still orders the results,
+with two differences: a match in the title no longer ranks above a match in
+the content, and the web-search syntax (quoted phrases, OR, -word) is no
+longer parsed; every word must match. Migration v22, which recomputed the
+vectors with setweight(), does nothing on CockroachDB, where migrations only
+replay on a new, empty database.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ internal/database/migrations.go              | 12 ++++--------
+ internal/storage/entry.go                    |  6 +++---
+ internal/storage/entry_pagination_builder.go |  2 +-
+ internal/storage/entry_query_builder.go      |  4 ++--
+ 4 files changed, 10 insertions(+), 14 deletions(-)
+
+diff --git a/internal/database/migrations.go b/internal/database/migrations.go
+index 4c9415a..250ee13 100644
+--- a/internal/database/migrations.go
++++ b/internal/database/migrations.go
+@@ -290,14 +290,10 @@ var migrations = [...]func(tx *sql.Tx) error{
+ 		return err
+ 	},
+ 	func(tx *sql.Tx) (err error) {
+-		sql := `
+-			UPDATE
+-				entries
+-			SET
+-				document_vectors = setweight(to_tsvector(substring(coalesce(title, '') for 1000000)), 'A') || setweight(to_tsvector(substring(coalesce(content, '') for 1000000)), 'B')
+-		`
+-		_, err = tx.Exec(sql)
+-		return err
++		// CockroachDB: this recomputed document_vectors with setweight(), which CockroachDB
++		// doesn't support yet. Migrations only replay on a new, empty database, and the app
++		// computes document_vectors when it stores an entry (internal/storage/entry.go).
++		return nil
+ 	},
+ 	func(tx *sql.Tx) (err error) {
+ 		sql := `ALTER TABLE users ADD COLUMN keyboard_shortcuts boolean default 't'`
+diff --git a/internal/storage/entry.go b/internal/storage/entry.go
+index f7f5e6f..10db23b 100644
+--- a/internal/storage/entry.go
++++ b/internal/storage/entry.go
+@@ -57,7 +57,7 @@ func (s *Storage) UpdateEntryTitleAndContent(entry *model.Entry) error {
+ 			title=$1,
+ 			content=$2,
+ 			reading_time=$3,
+-			document_vectors = setweight(to_tsvector($4), 'A') || setweight(to_tsvector($5), 'B')
++			document_vectors = to_tsvector($4::text || ' ' || $5::text)
+ 		WHERE
+ 			id=$6 AND user_id=$7
+ 	`
+@@ -113,7 +113,7 @@ func (s *Storage) createEntry(tx *sql.Tx, entry *model.Entry) error {
+ 			$9,
+ 			$10,
+ 			now(),
+-			setweight(to_tsvector($11), 'A') || setweight(to_tsvector($12), 'B'),
++			to_tsvector($11::text || ' ' || $12::text),
+ 			$13,
+ 			$14
+ 		WHERE NOT EXISTS (
+@@ -178,7 +178,7 @@ func (s *Storage) updateEntry(tx *sql.Tx, entry *model.Entry) error {
+ 			content=$4,
+ 			author=$5,
+ 			reading_time=$6,
+-			document_vectors = setweight(to_tsvector($7), 'A') || setweight(to_tsvector($8), 'B'),
++			document_vectors = to_tsvector($7::text || ' ' || $8::text),
+ 			tags=$12,
+ 			language=$13
+ 		WHERE
+diff --git a/internal/storage/entry_pagination_builder.go b/internal/storage/entry_pagination_builder.go
+index 112fcf7..18fa44a 100644
+--- a/internal/storage/entry_pagination_builder.go
++++ b/internal/storage/entry_pagination_builder.go
+@@ -27,7 +27,7 @@ type entryPaginationBuilder struct {
+ // WithSearchQuery adds full-text search query to the condition.
+ func (e *entryPaginationBuilder) WithSearchQuery(query string) *entryPaginationBuilder {
+ 	if query != "" {
+-		e.conditions = append(e.conditions, fmt.Sprintf("e.document_vectors @@ websearch_to_tsquery($%d)", len(e.args)+1))
++		e.conditions = append(e.conditions, fmt.Sprintf("e.document_vectors @@ plainto_tsquery($%d)", len(e.args)+1))
+ 		e.args = append(e.args, query)
+ 	}
+ 
+diff --git a/internal/storage/entry_query_builder.go b/internal/storage/entry_query_builder.go
+index c2aa5b8..05d7453 100644
+--- a/internal/storage/entry_query_builder.go
++++ b/internal/storage/entry_query_builder.go
+@@ -46,13 +46,13 @@ func (e *EntryQueryBuilder) WithoutContent() *EntryQueryBuilder {
+ func (e *EntryQueryBuilder) WithSearchQuery(query string) *EntryQueryBuilder {
+ 	if query != "" {
+ 		nArgs := len(e.args) + 1
+-		e.conditions = append(e.conditions, fmt.Sprintf("e.document_vectors @@ websearch_to_tsquery($%d)", nArgs))
++		e.conditions = append(e.conditions, fmt.Sprintf("e.document_vectors @@ plainto_tsquery($%d)", nArgs))
+ 		e.args = append(e.args, query)
+ 
+ 		// 0.0000001 = 0.1 / (seconds_in_a_day)
+ 
+ 		e.sortExpressions = append(e.sortExpressions,
+-			fmt.Sprintf("ts_rank(document_vectors, websearch_to_tsquery($%d)) - extract (epoch from now() - published_at)::float * 0.0000001 DESC", nArgs),
++			fmt.Sprintf("ts_rank(document_vectors, plainto_tsquery($%d)) - extract (epoch from now() - published_at)::float * 0.0000001 DESC", nArgs),
+ 		)
+ 	}
+ 	return e

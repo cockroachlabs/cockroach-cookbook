@@ -1,0 +1,13 @@
+miniflux-port
+
+The files in patches/ are modifications of Miniflux (https://github.com/miniflux/v2),
+Copyright The Miniflux Authors, licensed under the Apache License, Version 2.0.
+Each patch states what it changes and why. The patches are distributed under the
+same license. Miniflux's own source is not included in this repository;
+scripts/get-miniflux.sh downloads Miniflux 2.3.5 and applies the patches.
+
+schema/miniflux-2.3.5-schema.sql is a schema-only dump of the database that Miniflux
+2.3.5's own migrations create, and is distributed under the same license.
+
+The other files in this directory are Copyright Cockroach Labs, licensed under the
+Apache License, Version 2.0.

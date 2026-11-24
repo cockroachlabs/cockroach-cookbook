@@ -1,0 +1,85 @@
+// The Prisma model of the schema in prisma/migrations. The migration SQL is the
+// source of truth: it also holds the CHECK constraints, the tenant-context
+// function and the row-level security policies, which Prisma doesn't model.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "cockroachdb"
+  url       = env("DATABASE_URL")        // the app role (saas_app), subject to RLS
+  directUrl = env("DIRECT_DATABASE_URL") // the owner, used by prisma migrate
+}
+
+model Tenant {
+  id          String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name        String
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz
+  memberships Membership[]
+  projects    Project[]
+
+  @@map("tenants")
+}
+
+model User {
+  id          String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email       String       @unique
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz
+  memberships Membership[]
+
+  @@map("users")
+}
+
+model Membership {
+  tenantId  String   @map("tenant_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  role      String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  tenant    Tenant   @relation(fields: [tenantId], references: [id])
+  user      User     @relation(fields: [userId], references: [id])
+  apiKeys   ApiKey[]
+
+  @@id([tenantId, userId])
+  @@map("memberships")
+}
+
+model ApiKey {
+  id         String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  keyHash    Bytes      @unique @map("key_hash")
+  tenantId   String     @map("tenant_id") @db.Uuid
+  userId     String     @map("user_id") @db.Uuid
+  createdAt  DateTime   @default(now()) @map("created_at") @db.Timestamptz
+  membership Membership @relation(fields: [tenantId, userId], references: [tenantId, userId])
+
+  @@map("api_keys")
+}
+
+model Project {
+  tenantId  String   @map("tenant_id") @db.Uuid
+  id        String   @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name      String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  tenant    Tenant   @relation(fields: [tenantId], references: [id])
+  tasks     Task[]
+
+  @@id([tenantId, id])
+  @@unique([tenantId, name])
+  @@map("projects")
+}
+
+model Task {
+  tenantId  String   @map("tenant_id") @db.Uuid
+  id        String   @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  projectId String   @map("project_id") @db.Uuid
+  title     String
+  status    String   @default("todo")
+  version   Int      @default(0)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz
+  project   Project  @relation(fields: [tenantId, projectId], references: [tenantId, id], onDelete: Cascade)
+
+  @@id([tenantId, id])
+  @@index([tenantId, projectId])
+  @@map("tasks")
+}

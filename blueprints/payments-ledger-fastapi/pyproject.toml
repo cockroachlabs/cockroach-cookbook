@@ -1,0 +1,10 @@
+[project]
+name = "payments-ledger-fastapi"
+version = "1.0.0"
+description = "A double-entry payments ledger on CockroachDB that stays correct under concurrent transfers"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"

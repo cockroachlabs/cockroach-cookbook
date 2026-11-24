@@ -1,0 +1,10 @@
+miniflux/
+miniflux-2.3.5/
+*.log
+seed-feeds/
+refresh-load-feeds/
+.crdb/
+molt/*.sql
+molt/*.out
+*.out
+miniflux-test-server
