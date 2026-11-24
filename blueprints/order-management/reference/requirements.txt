@@ -1,0 +1,2 @@
+# psycopg 3 with the binary libpq build, so no local libpq is required.
+psycopg[binary]>=3.1,<4

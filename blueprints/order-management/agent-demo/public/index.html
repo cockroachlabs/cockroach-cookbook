@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Order Management Agent Kit</title>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --purple:#9059FF;--purple-d:#502482;--ink:#101913;--body:#2b3328;--muted:#6D6D6D;
+    --line:#E5E4DC;--bg:#F9F8F3;--panel:#fff;--code:#F2F1EE;--lime:#AEDE54;--radius:12px;
+    --ok:#43541F;--okbg:#EFF8DD;--bad:#c0362c;--badbg:#fdecea;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:"Geist",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--bg);color:var(--body);line-height:1.6}
+  code,pre,input{font-family:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+  .top{display:flex;align-items:center;justify-content:space-between;padding:14px 24px;background:var(--panel);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+  .brand{font-weight:700;color:var(--ink);font-size:17px}
+  .brand .mut{color:var(--muted);font-weight:400}
+  .pill{font-size:12.5px;padding:4px 10px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+  .pill.on{background:var(--okbg);color:var(--ok);border-color:#cfe6a6}
+  main{max-width:900px;margin:0 auto;padding:28px 24px 80px}
+  h1{font-size:26px;color:var(--ink);margin:6px 0 2px}
+  .lede{color:var(--muted);margin:0 0 22px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:18px 20px;margin:16px 0}
+  .card h2{font-size:17px;color:var(--ink);margin:0 0 4px}
+  .card p.sub{color:var(--muted);margin:0 0 14px;font-size:14px}
+  label{display:block;font-size:13px;color:var(--muted);margin-bottom:6px}
+  input[type=text],input[type=password]{width:100%;padding:11px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;font-size:13.5px;color:var(--ink)}
+  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  button{font-family:inherit;font-weight:600;font-size:14px;padding:10px 16px;border-radius:8px;border:1px solid var(--purple);background:var(--purple);color:#fff;cursor:pointer}
+  button:hover{background:var(--purple-d);border-color:var(--purple-d)}
+  button.ghost{background:#fff;color:var(--purple-d);border-color:#d9c7ff}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  .scenario{display:flex;justify-content:space-between;gap:16px;align-items:flex-start}
+  .scenario .meta{flex:1}
+  .scenario h3{margin:0 0 2px;font-size:15.5px;color:var(--ink)}
+  .scenario .d{color:var(--muted);font-size:13.5px}
+  .result{margin-top:12px;border-radius:8px;padding:10px 12px;font-size:13.5px;display:none}
+  .result.show{display:block}
+  .result.pass{background:var(--okbg);border:1px solid #cfe6a6;color:#2f3d16}
+  .result.failr{background:var(--badbg);border:1px solid #f3c6c1;color:#7a241c}
+  .result.err{background:#fff6e6;border:1px solid #f0dca8;color:#7a5900}
+  .tag{font-weight:700;margin-right:8px}
+  .kv{margin-top:6px;font-size:12.5px;color:var(--muted)}
+  pre{background:var(--ink);color:#e7e5df;border-radius:10px;padding:14px;overflow:auto;font-size:12.5px;max-height:360px}
+  .hint{font-size:12.5px;color:var(--muted);margin-top:8px}
+  .steps{counter-reset:s;padding-left:0;list-style:none;margin:0}
+  .steps li{counter-increment:s;padding:4px 0 4px 30px;position:relative;font-size:14px}
+  .steps li::before{content:counter(s);position:absolute;left:0;top:3px;width:20px;height:20px;border-radius:50%;background:var(--tint,#E9DEFF);color:var(--purple-d);font-size:12px;font-weight:700;text-align:center;line-height:20px}
+  a{color:var(--purple-d)}
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="brand">🪳 Order Management <span class="mut">· Agent Kit</span></div>
+  <span id="status" class="pill">not connected</span>
+</div>
+<main>
+  <h1>Run the Order Management skill on your cluster</h1>
+  <p class="lede">Connect your CockroachDB cluster, apply the schema, and run the correctness scenarios live. Then hand the skill to your own agent to build the rest.</p>
+
+  <div class="card">
+    <h2>1. Connect your cluster</h2>
+    <p class="sub">Your connection string stays in this browser and on this local server. It is never stored or logged.</p>
+    <label for="conn">CockroachDB connection string</label>
+    <input id="conn" type="password" placeholder="postgresql://<user>@<host>:26257/ordermgmt_demo?sslmode=verify-full" autocomplete="off">
+    <div class="row" style="margin-top:12px">
+      <button id="btn-test">Test connection</button>
+      <button id="btn-show" class="ghost" type="button">Show</button>
+    </div>
+    <div id="r-test" class="result"></div>
+  </div>
+
+  <div class="card">
+    <h2>2. Apply the schema</h2>
+    <p class="sub">Creates the order, inventory, reservation, payment, and idempotency tables (idempotent; safe to re-run) and seeds a hot SKU with one unit.</p>
+    <button id="btn-setup" disabled>Apply schema + seed</button>
+    <div id="r-setup" class="result"></div>
+  </div>
+
+  <div class="card">
+    <h2>3. Run the scenarios</h2>
+    <p class="sub">Each runs live against your cluster and reports pass/fail.</p>
+
+    <div class="scenario" style="border-top:1px solid var(--line);padding-top:14px">
+      <div class="meta"><h3>Compete for the last unit</h3>
+        <div class="d">N buyers hit one unit at once. Exactly one should win; no overselling.</div></div>
+      <button class="run ghost" data-s="oversell" disabled>Run</button>
+    </div>
+    <div id="r-oversell" class="result"></div>
+
+    <div class="scenario" style="border-top:1px solid var(--line);padding-top:14px;margin-top:14px">
+      <div class="meta"><h3>Retry a timed-out order</h3>
+        <div class="d">The same idempotency key twice should create one order.</div></div>
+      <button class="run ghost" data-s="idempotency" disabled>Run</button>
+    </div>
+    <div id="r-idempotency" class="result"></div>
+
+    <div class="scenario" style="border-top:1px solid var(--line);padding-top:14px;margin-top:14px">
+      <div class="meta"><h3>Duplicate payment callback</h3>
+        <div class="d">The same webhook delivered twice should process once; no double capture.</div></div>
+      <button class="run ghost" data-s="dupcallback" disabled>Run</button>
+    </div>
+    <div id="r-dupcallback" class="result"></div>
+
+    <div class="scenario" style="border-top:1px solid var(--line);padding-top:14px;margin-top:14px">
+      <div class="meta"><h3>Recover from a partial failure</h3>
+        <div class="d">A failed capture after a reservation should release the stock via a compensating action.</div></div>
+      <button class="run ghost" data-s="recovery" disabled>Run</button>
+    </div>
+    <div id="r-recovery" class="result"></div>
+
+    <div class="row" style="margin-top:16px"><button id="btn-all" disabled>Run all four</button></div>
+  </div>
+
+  <div class="card">
+    <h2>4. Hand the skill to your agent</h2>
+    <p class="sub">Paste this into Claude Code, Cursor, or any coding agent, point it at your cluster, and have it build and verify the rest.</p>
+    <ol class="steps">
+      <li>Copy the skill below.</li>
+      <li>Give it to your agent as its task/instructions.</li>
+      <li>Set your cluster connection string in the agent's environment.</li>
+      <li>Ask it to implement and pass the four scenarios above.</li>
+    </ol>
+    <div class="row" style="margin:12px 0"><button id="btn-skill" class="ghost" type="button">Load skill</button><button id="btn-copy" class="ghost" type="button" disabled>Copy</button></div>
+    <pre id="skill" style="display:none"></pre>
+  </div>
+  <p class="hint">Local demo. For production, pin your cluster CA rather than trusting the server certificate.</p>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+const conn = () => $('#conn').value.trim();
+const runButtons = () => document.querySelectorAll('.run, #btn-all, #btn-setup');
+let connected = false;
+
+function setResult(id, cls, html){ const el=$(id); el.className='result show '+cls; el.innerHTML=html; }
+function detail(obj){ return '<div class="kv">'+Object.entries(obj).map(([k,v])=>`${k}: <b>${v}</b>`).join(' &nbsp;·&nbsp; ')+'</div>'; }
+
+async function post(path){
+  const r = await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({conn:conn()})});
+  return r.json();
+}
+
+$('#btn-show').onclick = () => {
+  const i=$('#conn'); i.type = i.type==='password' ? 'text':'password';
+  $('#btn-show').textContent = i.type==='password' ? 'Show':'Hide';
+};
+
+$('#btn-test').onclick = async () => {
+  if(!conn()){ setResult('#r-test','err','Enter a connection string first.'); return; }
+  setResult('#r-test','','Connecting…');
+  try{
+    const d = await post('/api/test');
+    if(d.ok){
+      connected=true; runButtons().forEach(b=>b.disabled=false);
+      $('#status').className='pill on'; $('#status').textContent='connected';
+      setResult('#r-test','pass','<span class="tag">Connected</span>'+ (d.version||'') + detail({database:d.db, nodes:d.nodes ?? 'n/a'}));
+    } else { setResult('#r-test','err', d.error); }
+  }catch(e){ setResult('#r-test','err', e.message); }
+};
+
+$('#btn-setup').onclick = async () => {
+  setResult('#r-setup','','Applying schema…');
+  const d = await post('/api/setup');
+  d.ok ? setResult('#r-setup','pass','<span class="tag">Done</span>'+d.message+detail({tables:d.tables}))
+       : setResult('#r-setup','err', d.error);
+};
+
+async function runScenario(s){
+  setResult('#r-'+s,'','Running…');
+  try{
+    const d = await post('/api/scenario/'+s);
+    if(!d.ok){ setResult('#r-'+s,'err', d.error); return; }
+    setResult('#r-'+s, d.pass?'pass':'failr',
+      `<span class="tag">${d.pass?'PASS':'FAIL'}</span>${d.explain}`+detail(d.detail));
+  }catch(e){ setResult('#r-'+s,'err', e.message); }
+}
+document.querySelectorAll('.run').forEach(b=> b.onclick=()=>runScenario(b.dataset.s));
+$('#btn-all').onclick = async () => { for(const s of ['oversell','idempotency','dupcallback','recovery']) await runScenario(s); };
+
+$('#btn-skill').onclick = async () => {
+  const t = await (await fetch('/api/skill')).text();
+  $('#skill').style.display='block'; $('#skill').textContent=t; $('#btn-copy').disabled=false;
+};
+$('#btn-copy').onclick = () => navigator.clipboard.writeText($('#skill').textContent).then(()=>{$('#btn-copy').textContent='Copied';setTimeout(()=>$('#btn-copy').textContent='Copy',1200);});
+</script>
+</body>
+</html>

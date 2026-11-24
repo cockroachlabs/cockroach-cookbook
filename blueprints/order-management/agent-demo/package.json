@@ -1,0 +1,13 @@
+{
+  "name": "order-management-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Connect your CockroachDB cluster and run the Order Management agent skill + verification scenarios against it.",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "pg": "^8.13.1"
+  }
+}
