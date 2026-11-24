@@ -48,6 +48,70 @@ jobs:
           npm test
           npm run build
 
+  multi-tenant-saas-nextjs-multi-region:
+    # Stage 3 of the project: 5 nodes in three regions (2 + 2 + 1, the smallest layout that holds
+    # SURVIVE REGION FAILURE's 5 replicas), the multi-region SQL, the tests, then the same tests
+    # again through us-west1 after both us-east1 nodes are killed.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: blueprints/multi-tenant-saas-nextjs
+    env:
+      DIRECT_DATABASE_URL: postgresql://root@localhost:26257/saas?sslmode=disable
+      DATABASE_URL: postgresql://saas_app@localhost:26257/saas?sslmode=disable
+      SHADOW_DATABASE_URL: postgresql://root@localhost:26257/saas_shadow?sslmode=disable
+      DB_PRIMARY_REGION: us-east1
+      DB_REGIONS: us-west1,europe-west1
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: changed
+        with:
+          filters: |
+            project:
+              - 'blueprints/multi-tenant-saas-nextjs/**'
+              - '.github/workflows/ci.yml'
+      - name: Start 5 CockroachDB nodes in three regions
+        if: steps.changed.outputs.project == 'true' || github.event_name != 'push' && github.event_name != 'pull_request'
+        run: |
+          docker network create crdb
+          regions=(us-east1 us-east1 us-west1 us-west1 europe-west1)
+          zones=(b c b c b)
+          for n in $(seq 1 5); do
+            r=${regions[$((n - 1))]}
+            docker run -d --name n$n --hostname n$n --net crdb -p $((26256 + n)):26257 cockroachdb/cockroach:latest \
+              start --insecure --join=n1,n3,n5 --locality=region=$r,zone=$r-${zones[$((n - 1))]} \
+              --cache=64MiB --max-sql-memory=128MiB
+          done
+          docker exec n1 ./cockroach init --insecure --host=n1
+          for i in $(seq 1 60); do docker exec n1 ./cockroach sql --insecure -e "SELECT 1" && break; sleep 2; done
+          docker exec n1 ./cockroach sql --insecure -e "CREATE DATABASE saas" -e "CREATE DATABASE saas_shadow"
+      - uses: actions/setup-node@v4
+        if: steps.changed.outputs.project == 'true' || github.event_name != 'push' && github.event_name != 'pull_request'
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: blueprints/multi-tenant-saas-nextjs/package-lock.json
+      - name: Stage 3, tests, placement
+        if: steps.changed.outputs.project == 'true' || github.event_name != 'push' && github.event_name != 'pull_request'
+        run: |
+          npm ci
+          timeout 600 npm run db:migrate
+          npm run db:multi-region
+          npm test
+          node scripts/check-placement.mjs --wait
+      - name: Kill us-east1, run the tests through us-west1
+        if: steps.changed.outputs.project == 'true' || github.event_name != 'push' && github.event_name != 'pull_request'
+        env:
+          DIRECT_DATABASE_URL: postgresql://root@localhost:26259/saas?sslmode=disable
+          DATABASE_URL: postgresql://saas_app@localhost:26259/saas?sslmode=disable
+          SHADOW_DATABASE_URL: postgresql://root@localhost:26259/saas_shadow?sslmode=disable
+        run: |
+          docker kill n1 n2
+          npm test
+
   payments-ledger-fastapi:
     runs-on: ubuntu-latest
     defaults:

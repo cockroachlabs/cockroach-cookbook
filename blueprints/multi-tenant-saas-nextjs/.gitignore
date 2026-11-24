@@ -4,3 +4,5 @@ node_modules/
 .cockroach-data/
 next-env.d.ts
 *.tsbuildinfo
+.cockroach-demo/
+.cockroach-regions/

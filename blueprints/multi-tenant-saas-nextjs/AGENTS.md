@@ -31,6 +31,16 @@ when you change it; `npm test` checks most of them.
   40001 retry, so keep it free of side effects outside the database (no emails, HTTP calls or queue writes inside).
 - Use UUID keys (`gen_random_uuid()`), not sequences or timestamps, as leading key columns.
 
+## Multi-region (stage 3)
+
+- A new table gets its locality in `db/multi-region.sql` in the same change, and in the expected list in
+  `tests/multi-region.test.ts`. `GLOBAL` only for tables read on most requests and written rarely; writes to them
+  take about a second. Everything else: `REGIONAL BY TABLE IN PRIMARY REGION`.
+- Never write region names into code, migrations or `db/multi-region.sql`: they come from `DB_PRIMARY_REGION` and
+  `DB_REGIONS` when `npm run db:multi-region` runs.
+- Don't add a write to a `GLOBAL` table on a request path other than sign-up.
+- Before you test a region failure, wait for `node scripts/check-placement.mjs --wait` to pass.
+
 ## Before you finish
 
 ```sh

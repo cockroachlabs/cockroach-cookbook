@@ -12,7 +12,7 @@ and its tests run in CI against the latest CockroachDB.
 
 | Project | What it builds | Stack |
 |---|---|---|
-| [`multi-tenant-saas-nextjs`](blueprints/multi-tenant-saas-nextjs) | A multi-tenant SaaS backend where row-level security keeps each tenant's data apart | Next.js 16, Prisma 6, TypeScript |
+| [`multi-tenant-saas-nextjs`](blueprints/multi-tenant-saas-nextjs) | A multi-tenant SaaS backend where row-level security keeps each tenant's data apart, then the same app grown to three regions (tags `stage-1-basic` to `stage-3-multi-region`) | Next.js 16, Prisma 6, TypeScript |
 | [`payments-ledger-fastapi`](blueprints/payments-ledger-fastapi) | A double-entry payments ledger that stays correct under concurrent transfers | FastAPI, SQLAlchemy 2, `sqlalchemy-cockroachdb`, Python |
 
 ## Recipes

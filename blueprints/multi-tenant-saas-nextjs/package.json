@@ -1,6 +1,6 @@
 {
   "name": "multi-tenant-saas-nextjs",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "A multi-tenant SaaS backend on CockroachDB: Next.js route handlers, Prisma, and row-level security for tenant isolation.",
   "license": "Apache-2.0",
@@ -12,7 +12,9 @@
     "build": "next build",
     "start": "next start",
     "db:local": "sh scripts/local-db.sh",
+    "db:local-multi-region": "sh scripts/local-multi-region.sh",
     "db:migrate": "prisma migrate deploy && node scripts/apply-security.mjs",
+    "db:multi-region": "node scripts/apply-multi-region.mjs",
     "db:check": "node scripts/check-drift.mjs",
     "postinstall": "prisma generate",
     "typecheck": "tsc --noEmit",
